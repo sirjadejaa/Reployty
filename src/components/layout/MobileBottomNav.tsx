@@ -3,7 +3,7 @@ import {
   LayoutDashboard,
   Users,
   Award,
-  Gift,
+  QrCode,
   Menu,
 } from 'lucide-react';
 import { AdminRoute } from '../../types/loyalty';
@@ -22,9 +22,9 @@ interface MobileItem {
 
 const MOBILE_NAV_ITEMS: MobileItem[] = [
   { id: 'dashboard', label: 'Home', icon: <LayoutDashboard size={20} /> },
+  { id: 'terminal', label: 'Scan QR', icon: <QrCode size={20} /> },
   { id: 'business-customers', label: 'Customers', icon: <Users size={20} /> },
   { id: 'loyalty', label: 'Loyalty', icon: <Award size={20} /> },
-  { id: 'rewards', label: 'Rewards', icon: <Gift size={20} /> },
 ];
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
@@ -38,13 +38,19 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         {MOBILE_NAV_ITEMS.map(item => {
           const isActive =
             currentRoute === item.id ||
+            (item.id === 'terminal' && (currentRoute as string) === 'terminal') ||
             (item.id === 'business-customers' && (currentRoute as string) === 'customers') ||
             (item.id === 'customers' && (currentRoute as string) === 'business-customers');
           return (
             <button
               key={item.id}
               className={`mobile-nav-item ${isActive ? 'active' : ''}`}
-              onClick={() => onRouteChange(item.id)}
+              onClick={() => {
+                onRouteChange(item.id);
+                if (item.id === 'terminal') {
+                  window.location.hash = 'terminal?scan=1';
+                }
+              }}
               aria-current={isActive ? 'page' : undefined}
             >
               <span className="mobile-nav-icon">{item.icon}</span>

@@ -49,15 +49,20 @@ const CustomerPwaContent: React.FC<CustomerPwaContentProps> = ({
       let tokenFromUrl = '';
       if (queryPart) {
         const params = new URLSearchParams(queryPart);
-        const qp = params.get('qr');
+        const qp = params.get('qr') || params.get('nfc');
         if (qp) tokenFromUrl = qp;
       } else if (typeof window !== 'undefined' && window.location.search) {
         const params = new URLSearchParams(window.location.search);
-        const qp = params.get('qr');
+        const qp = params.get('qr') || params.get('nfc');
         if (qp) tokenFromUrl = qp;
       }
 
-      if (rawHash.startsWith('join/')) {
+      if (rawHash.startsWith('nfc/')) {
+        const extracted = rawHash.replace('nfc/', '').split('?')[0];
+        if (extracted) {
+          tokenFromUrl = extracted;
+        }
+      } else if (rawHash.startsWith('join/')) {
         const extracted = rawHash.replace('join/', '').split('?')[0];
         if (extracted) {
           tokenFromUrl = extracted;
@@ -127,12 +132,12 @@ const CustomerPwaContent: React.FC<CustomerPwaContentProps> = ({
 
   const lastLoadedTokenRef = React.useRef<string | null>(null);
 
-  // Resolve QR code from backend server whenever qrToken changes
+  // Resolve QR code or NFC tap from backend server whenever qrToken changes
   const loadQrDetails = useCallback(async (token: string, force = false) => {
     if (!token) {
       setResolvedQrData(null);
       setQrLoading(false);
-      setQrError('No QR code or business specified. Please scan a store QR code.');
+      setQrError('No QR code or business specified. Please scan a store QR code or tap an NFC card.');
       return;
     }
     if (!force && lastLoadedTokenRef.current === token) return;
@@ -143,21 +148,36 @@ const CustomerPwaContent: React.FC<CustomerPwaContentProps> = ({
     try {
       const data = await resolveQr(token);
       setResolvedQrData(data);
+
+      // If resolved from an NFC card, route to the appropriate experience
+      if (data.isNfc) {
+        if (data.experienceType === 'CUSTOMER_REVIEW') {
+          setCurrentTab('review');
+        } else if (data.experienceType === 'STORE_LANDING') {
+          setCurrentTab('landing');
+        } else if (data.experienceType === 'LOYALTY_MEMBER') {
+          if (data.assignedCustomer) {
+            setCurrentTab('loyalty');
+          } else {
+            setCurrentTab(isAuthenticated ? 'loyalty' : 'landing');
+          }
+        }
+      }
     } catch (err: any) {
-      setQrError(err.message || 'This business or QR code could not be verified.');
+      setQrError(err.message || 'This business or card could not be verified.');
       setResolvedQrData(null);
     } finally {
       setQrLoading(false);
     }
-  }, [resolveQr]);
+  }, [resolveQr, isAuthenticated]);
 
   useEffect(() => {
     loadQrDetails(qrToken);
   }, [qrToken, loadQrDetails]);
 
-  // Server-side QR loyalty earning claim
+  // Server-side QR loyalty earning claim (ONLY for counter QR codes; never for NFC cards)
   const claimQrEarning = async (token: string) => {
-    if (!token || !isAuthenticated) return;
+    if (!token || !isAuthenticated || resolvedQrData?.isNfc) return;
     try {
       const res = await fetch('/api/customer/qr/claim-earning', {
         method: 'POST',
@@ -295,27 +315,56 @@ const CustomerPwaContent: React.FC<CustomerPwaContentProps> = ({
         <p style={{ fontSize: '13px', color: '#64748B', maxWidth: '320px', margin: '0 0 20px 0', lineHeight: 1.5 }}>
           {qrError}
         </p>
-        <button
-          type="button"
-          onClick={() => loadQrDetails(qrToken, true)}
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '12px 20px',
-            borderRadius: '12px',
-            backgroundColor: '#4F6BFF',
-            color: '#FFFFFF',
-            fontWeight: 700,
-            fontSize: '14px',
-            border: 'none',
-            cursor: 'pointer',
-            minHeight: '44px',
-          }}
-        >
-          <RotateCcw size={16} />
-          <span>Try Again</span>
-        </button>
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', justifyContent: 'center' }}>
+          <button
+            type="button"
+            onClick={() => loadQrDetails(qrToken, true)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '12px 20px',
+              borderRadius: '12px',
+              backgroundColor: '#4F6BFF',
+              color: '#FFFFFF',
+              fontWeight: 700,
+              fontSize: '14px',
+              border: 'none',
+              cursor: 'pointer',
+              minHeight: '44px',
+            }}
+          >
+            <RotateCcw size={16} />
+            <span>Try Again</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                sessionStorage.removeItem('reployty_active_qr');
+              } catch {
+                // Ignore
+              }
+              window.location.hash = 'dashboard';
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              padding: '12px 20px',
+              borderRadius: '12px',
+              backgroundColor: '#FFFFFF',
+              color: '#475569',
+              fontWeight: 600,
+              fontSize: '14px',
+              border: '1px solid #CBD5E1',
+              cursor: 'pointer',
+              minHeight: '44px',
+            }}
+          >
+            <span>Return to Workspace</span>
+          </button>
+        </div>
       </div>
     );
   }

@@ -43,6 +43,12 @@ async function bootstrap() {
   // Mount API Application on /api and root fallback
   app.use('/api', apiApp);
 
+  // Public NFC Tap Entry Point (Redirects browser to customer PWA with opaque token)
+  app.get('/nfc/:token', (req, res) => {
+    const token = req.params.token;
+    res.redirect(`/#nfc/${encodeURIComponent(token)}`);
+  });
+
   // Health and Readiness probes at root level as well
   app.get(['/health', '/health/live'], (_req, res) => {
     res.json({

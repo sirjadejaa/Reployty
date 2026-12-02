@@ -27,6 +27,7 @@ import {
   adjustLoyaltyBalance,
   getBusinessLoyaltyHistory,
   searchLoyaltyCustomers,
+  resolveLoyaltyBarcode,
 } from '../services/loyaltyService';
 import {
   getBusinessRewards,
@@ -531,6 +532,49 @@ businessRouter.get('/loyalty/customers', async (req: TenantRequest, res: Respons
   } catch (err: any) {
     const status = err.name === 'TenantAuthorizationError' ? 404 : err.name === 'PermissionDeniedError' ? 403 : 500;
     res.status(status).json({ error: err.message, code: err.name === 'PermissionDeniedError' ? 'FORBIDDEN_PERMISSION' : undefined });
+  }
+});
+
+// POST or GET /api/business/loyalty/scan (Resolve customer barcode for staff awarding terminal)
+businessRouter.all(['/loyalty/scan', '/loyalty/resolve-barcode'], async (req: TenantRequest, res: Response) => {
+  try {
+    const barcode =
+      (typeof req.body?.barcode === 'string' && req.body.barcode) ||
+      (typeof req.body?.code === 'string' && req.body.code) ||
+      (typeof req.body?.customer === 'string' && req.body.customer) ||
+      (typeof req.query?.barcode === 'string' && req.query.barcode) ||
+      (typeof req.query?.customer === 'string' && req.query.customer) ||
+      (typeof req.query?.code === 'string' && req.query.code);
+
+    if (!barcode || typeof barcode !== 'string' || !barcode.trim()) {
+      res.status(400).json({
+        error: 'Barcode payload is required',
+        code: 'INVALID_BARCODE',
+        registered: false,
+      });
+      return;
+    }
+
+    const result = await resolveLoyaltyBarcode(req.tenantContext!, barcode.trim());
+    if (!result.registered && result.error === 'INVALID_BARCODE') {
+      res.status(400).json({ ...result, code: 'INVALID_BARCODE' });
+      return;
+    }
+    res.json(result);
+  } catch (err: any) {
+    const status =
+      err.name === 'TenantAuthorizationError'
+        ? 404
+        : err.name === 'PermissionDeniedError'
+        ? 403
+        : err.code === 'INVALID_BARCODE'
+        ? 400
+        : 500;
+    res.status(status).json({
+      error: err.message,
+      code: err.code || (err.name === 'PermissionDeniedError' ? 'FORBIDDEN_PERMISSION' : undefined),
+      registered: false,
+    });
   }
 });
 

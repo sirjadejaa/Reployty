@@ -14,6 +14,7 @@ import { webhookRouter } from './webhookRoutes';
 import { trackingRouter } from './trackingRoutes';
 import { publicRouter } from './publicRoutes';
 import { applicantRouter } from './applicantRoutes';
+import { nfcBusinessRouter, nfcPublicRouter } from './nfcRoutes';
 
 import { requestIdMiddleware } from '../middleware/requestId';
 import { checkDatabaseHealth } from '../db/client';
@@ -86,6 +87,10 @@ apiApp.use((req: Request, res: Response, next: NextFunction) => {
 
 // Mount Public Routes (Onboarding requests, invitation token verification & setup)
 apiApp.use('/public', publicRouter);
+
+// Mount Public NFC Tap Resolver
+apiApp.use('/public/nfc', nfcPublicRouter);
+apiApp.use('/nfc', nfcPublicRouter);
 
 // Mount Authentication Routes
 apiApp.use('/auth', authRouter);
@@ -228,6 +233,7 @@ export async function requireAuthTenant(
 
 // Mount Business Workspace Routes (Protected by requireAuthTenant)
 apiApp.use('/business', requireAuthTenant, businessRouter);
+apiApp.use('/business/nfc-cards', requireAuthTenant, nfcBusinessRouter);
 
 // Mount Customer PWA Routes (Public QR/OTP + Customer Session Auth)
 apiApp.use('/customer', customerRouter);

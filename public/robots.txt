@@ -1,0 +1,14 @@
+User-agent: *
+Allow: /
+Allow: /features
+Allow: /how-it-works
+Allow: /solutions
+Allow: /demo
+Allow: /pricing
+Allow: /about
+Allow: /contact
+
+Disallow: /api/
+Disallow: /admin/
+
+Sitemap: https://reployty.com/sitemap.xml

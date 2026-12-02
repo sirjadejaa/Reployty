@@ -5,6 +5,7 @@ import { QrCode, Copy, Check, Maximize2, X, Sparkles } from 'lucide-react';
 export interface MemberIdentificationPassProps {
   customerPhone?: string | null;
   customerId?: string | null;
+  businessId?: string | null;
   customerName?: string | null;
   businessName?: string | null;
   businessLogo?: string | null;
@@ -31,6 +32,7 @@ function formatMemberCode(phone?: string | null, id?: string | null): string {
 export const MemberIdentificationPass: React.FC<MemberIdentificationPassProps> = ({
   customerPhone,
   customerId,
+  businessId,
   customerName = 'Valued Customer',
   businessName,
   businessLogo,
@@ -53,10 +55,17 @@ export const MemberIdentificationPass: React.FC<MemberIdentificationPassProps> =
     const rawTarget = (customerPhone && customerPhone.trim()) || customerId || '';
     if (!rawTarget) return 'REPLOYTY-MEMBER-PASS';
     const origin = typeof window !== 'undefined' && window.location.origin ? window.location.origin : '';
-    if (origin) {
-      return `${origin}/#terminal?customer=${encodeURIComponent(rawTarget)}`;
+    const passToken = businessId && customerId ? `REP:PASS:${businessId}:${customerId}` : '';
+    const params = new URLSearchParams();
+    if (passToken) {
+      params.set('pass', passToken);
     }
-    return `/#terminal?customer=${encodeURIComponent(rawTarget)}`;
+    params.set('customer', rawTarget);
+    const queryString = params.toString();
+    if (origin) {
+      return `${origin}/#terminal?${queryString}`;
+    }
+    return `/#terminal?${queryString}`;
   })();
 
   useEffect(() => {

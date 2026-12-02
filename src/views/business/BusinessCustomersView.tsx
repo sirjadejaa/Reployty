@@ -24,6 +24,9 @@ import {
   Eye,
   X,
   Filter,
+  QrCode,
+  CheckCircle2,
+  AlertCircle,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -41,10 +44,78 @@ import {
 } from '../../types/loyalty';
 
 import { useIsMobile } from '../../hooks/useIsMobile';
+import { useAuth } from '../../context/AuthContext';
+import { parsePassFromUrlOrPayload } from '../../utils/qrPassParser';
+import { StaffQrScannerModal } from '../../components/business/StaffQrScannerModal';
 
 export const BusinessCustomersView: React.FC<{ onNavigate?: (route: any) => void }> = ({ onNavigate }) => {
+  const { currentBusiness, memberships, switchBusiness, user, hasPermission } = useAuth();
   const [activeTab, setActiveTab] = useState<'directory' | 'profile' | 'segments' | 'tags'>('directory');
   const isMobile = useIsMobile(768);
+
+  const canScanCustomer = hasPermission('LOYALTY_VIEW') || hasPermission('CUSTOMERS_VIEW');
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
+  const [scanNotice, setScanNotice] = useState<{ type: 'warning' | 'error' | 'success'; message: string } | null>(null);
+
+  const handleScanCustomerPass = async (barcodePayload: string) => {
+    if (!barcodePayload || !barcodePayload.trim()) return;
+    try {
+      setScanNotice(null);
+      const parsed = parsePassFromUrlOrPayload(barcodePayload);
+      if (parsed.issuedBusinessId && currentBusiness && parsed.issuedBusinessId !== currentBusiness.id) {
+        const isAuthorized = memberships.some(
+          m => m.businessId === parsed.issuedBusinessId && m.status === 'ACTIVE'
+        ) || Boolean(user?.isSuperAdmin);
+
+        if (isAuthorized) {
+          const switchResult = await switchBusiness(parsed.issuedBusinessId);
+          if (switchResult.success) {
+            window.location.hash = 'customers';
+            return;
+          }
+        } else {
+          let targetName = '';
+          try {
+            const res = await fetch(`/api/auth/business-info/${parsed.issuedBusinessId}`);
+            if (res.ok) {
+              const data = await res.json();
+              targetName = data.name;
+            }
+          } catch {}
+          setScanNotice({
+            type: 'error',
+            message: `Access Denied: This pass was issued by ${targetName ? `"${targetName}"` : 'another business'}. Your account does not have staff permissions for that business.`,
+          });
+          return;
+        }
+      }
+
+      const res = await fetch('/api/business/loyalty/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ barcode: barcodePayload.trim() }),
+      });
+      const data = await res.json();
+      if (res.ok && data.registered && data.customer) {
+        setSelectedCustomerId(data.customer.id);
+        setActiveTab('profile');
+        setScanNotice({
+          type: 'success',
+          message: `Identified customer ${data.customer.name}`,
+        });
+      } else {
+        setScanNotice({
+          type: 'warning',
+          message: data.message || 'This customer is not registered with this business.',
+        });
+      }
+    } catch (err: any) {
+      setScanNotice({
+        type: 'error',
+        message: err.message || 'Error processing scan.',
+      });
+    }
+  };
 
   // Directory State
   const [customers, setCustomers] = useState<any[]>([]);
@@ -668,6 +739,17 @@ export const BusinessCustomersView: React.FC<{ onNavigate?: (route: any) => void
             >
               <RefreshCw size={14} />
             </Button>
+            {canScanCustomer && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setIsScannerOpen(true)}
+                style={{ width: 36, height: 36, minWidth: 36, padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                title="Scan Customer Pass QR"
+              >
+                <QrCode size={16} />
+              </Button>
+            )}
             <Button
               variant="primary"
               size="sm"
@@ -729,6 +811,17 @@ export const BusinessCustomersView: React.FC<{ onNavigate?: (route: any) => void
               Refresh
             </Button>
 
+            {canScanCustomer && (
+              <Button
+                variant="outline"
+                onClick={() => setIsScannerOpen(true)}
+                style={{ height: 42, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}
+              >
+                <QrCode size={16} />
+                Scan Pass QR
+              </Button>
+            )}
+
             <Button
               variant="primary"
               onClick={() => setIsRegisterModalOpen(true)}
@@ -738,6 +831,63 @@ export const BusinessCustomersView: React.FC<{ onNavigate?: (route: any) => void
               Register Customer
             </Button>
           </div>
+        </div>
+      )}
+
+      {/* Scanned Pass Notice Banner */}
+      {scanNotice && (
+        <div
+          style={{
+            padding: '12px 16px',
+            borderRadius: '10px',
+            backgroundColor:
+              scanNotice.type === 'success'
+                ? '#F0FDF4'
+                : scanNotice.type === 'warning'
+                ? '#FFFBEB'
+                : '#FEF2F2',
+            border: `1px solid ${
+              scanNotice.type === 'success'
+                ? '#BBF7D0'
+                : scanNotice.type === 'warning'
+                ? '#FDE68A'
+                : '#FECACA'
+            }`,
+            color:
+              scanNotice.type === 'success'
+                ? '#166534'
+                : scanNotice.type === 'warning'
+                ? '#92400E'
+                : '#991B1B',
+            fontSize: '13px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            marginBottom: '16px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
+            {scanNotice.type === 'success' ? (
+              <CheckCircle2 size={18} />
+            ) : (
+              <AlertCircle size={18} />
+            )}
+            <span>{scanNotice.message}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setScanNotice(null)}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: 'inherit',
+              cursor: 'pointer',
+              fontWeight: 700,
+              fontSize: '16px',
+            }}
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -3777,6 +3927,13 @@ export const BusinessCustomersView: React.FC<{ onNavigate?: (route: any) => void
           </div>
         </div>
       </Modal>
+      {/* Staff QR Scanner Modal */}
+      <StaffQrScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onScan={handleScanCustomerPass}
+        currentBusinessName={currentBusiness?.name}
+      />
     </div>
   );
 };

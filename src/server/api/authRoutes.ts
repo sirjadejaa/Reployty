@@ -280,6 +280,48 @@ authRouter.post('/switch-tenant', async (req: Request, res: Response): Promise<v
 });
 
 // ============================================================================
+// GET /api/auth/business-info/:businessId
+// Safely resolves public business identity for QR tenant validation & navigation
+// ============================================================================
+authRouter.get('/business-info/:businessId', async (req: Request, res: Response): Promise<void> => {
+  try {
+    const { businessId } = req.params;
+    if (!businessId || typeof businessId !== 'string') {
+      res.status(400).json({ error: 'businessId is required' });
+      return;
+    }
+
+    const business = await prisma.business.findUnique({
+      where: { id: businessId },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        category: true,
+        logo: true,
+        primaryColor: true,
+      },
+    });
+
+    if (!business) {
+      res.status(404).json({ error: 'Business not found' });
+      return;
+    }
+
+    res.json({
+      id: business.id,
+      name: business.name,
+      slug: business.slug,
+      category: business.category,
+      logo: business.logo,
+      primaryColor: business.primaryColor,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
 // POST /api/auth/forgot-password
 // ============================================================================
 authRouter.post('/forgot-password', async (req: Request, res: Response): Promise<void> => {

@@ -21,6 +21,8 @@ import {
   Megaphone,
   Zap,
   MessageSquare,
+  QrCode,
+  Nfc,
 } from 'lucide-react';
 import { AdminRoute } from '../../types/loyalty';
 import { useTenant } from '../../context/TenantContext';
@@ -63,8 +65,10 @@ const NAV_SECTIONS: NavSectionConfig[] = [
   {
     label: 'LOYALTY',
     items: [
-      { id: 'loyalty', label: 'Loyalty Engine', icon: <Award size={18} /> },
+      { id: 'terminal', label: 'Scan Customer QR', icon: <QrCode size={18} /> },
+      { id: 'loyalty', label: 'Loyalty Programs', icon: <Award size={18} /> },
       { id: 'rewards', label: 'Rewards Catalog', icon: <Gift size={18} /> },
+      { id: 'nfc-cards', label: 'NFC Cards', icon: <Nfc size={18} /> },
     ],
   },
   {
@@ -269,6 +273,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
               ))}
             </div>
           )}
+        </div>
+
+        {/* Quick Action: Scan Customer QR */}
+        <div style={{ padding: '0 var(--space-3)', margin: 'var(--space-3) 0 var(--space-2)' }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => {
+              onRouteChange('terminal');
+              window.location.hash = 'terminal?scan=1';
+            }}
+            style={{
+              width: '100%',
+              height: '40px',
+              justifyContent: 'center',
+              gap: '8px',
+              fontWeight: 600,
+              fontSize: '13px',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+            title="Scan customer Member Identification Pass QR"
+          >
+            <QrCode size={18} />
+            <span>Scan Customer QR</span>
+          </button>
         </div>
 
         {/* Navigation List */}

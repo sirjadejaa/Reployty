@@ -11,6 +11,7 @@ import {
   Filter,
   Sliders,
   RefreshCw,
+  QrCode,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -24,9 +25,32 @@ import {
   LoyaltyTransactionItem,
   LoyaltyCustomerLookup,
 } from '../../types/loyalty';
+import { useAuth } from '../../context/AuthContext';
+import { parsePassFromUrlOrPayload } from '../../utils/qrPassParser';
+import { StaffQrScannerModal } from '../../components/business/StaffQrScannerModal';
 
 export const BusinessLoyaltyView: React.FC = () => {
+  const { currentBusiness, memberships, switchBusiness, user, hasPermission } = useAuth();
   const isMobile = useIsMobile(768);
+
+  // RBAC Permission checks: All authenticated business staff/managers/owners have scanner access
+  const isBusinessStaff = Boolean(
+    user && (
+      user.isSuperAdmin ||
+      currentBusiness?.isOwner ||
+      currentBusiness?.role === 'OWNER' ||
+      currentBusiness?.role === 'MANAGER' ||
+      currentBusiness?.role === 'STAFF' ||
+      currentBusiness?.role === 'ADMIN' ||
+      hasPermission('LOYALTY_VIEW') ||
+      hasPermission('CUSTOMERS_VIEW')
+    )
+  );
+  const canViewLoyalty = isBusinessStaff || hasPermission('LOYALTY_VIEW');
+  const canManageLoyalty = hasPermission('LOYALTY_MANAGE');
+
+  // Scanner modal state
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
 
   // Navigation tabs
   const [activeTab, setActiveTab] = useState<'terminal' | 'program' | 'history'>('terminal');
@@ -56,6 +80,25 @@ export const BusinessLoyaltyView: React.FC = () => {
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  // Scan Alert for Cross-Business / Unregistered or Invalid Barcode
+  const [scanAlert, setScanAlert] = useState<{
+    type: 'warning' | 'error';
+    message: string;
+    phone?: string | null;
+    canEnroll?: boolean;
+  } | null>(null);
+
+  // Quick Customer Enrollment Modal state
+  const [isEnrollModalOpen, setIsEnrollModalOpen] = useState(false);
+  const [enrollForm, setEnrollForm] = useState({
+    name: '',
+    phone: '',
+    email: '',
+    marketingConsent: true,
+  });
+  const [isEnrolling, setIsEnrolling] = useState(false);
+  const [enrollError, setEnrollError] = useState<string | null>(null);
 
   // Adjustment Modal state
   const [isAdjustModalOpen, setIsAdjustModalOpen] = useState(false);
@@ -103,11 +146,151 @@ export const BusinessLoyaltyView: React.FC = () => {
     }
   }, []);
 
+  // Synchronize and refresh program and customer state whenever active business changes (e.g. tenant switch)
   useEffect(() => {
     fetchProgram();
-  }, [fetchProgram]);
+    setSelectedCustomer(null);
+    setSearchResults([]);
+    setSearchQuery('');
+    setScanAlert(null);
+    setAwardFeedback(null);
+  }, [currentBusiness?.id, fetchProgram]);
 
-  // Check for scanned QR URL params: e.g. #terminal?customer=+15551234567 or #loyalty?customer=+15551234567
+  // Handle Barcode Scan via backend resolution endpoint
+  const handleScanBarcode = useCallback(async (barcodePayload: string) => {
+    if (!barcodePayload || !barcodePayload.trim()) return;
+    try {
+      setIsSearching(true);
+      setScanAlert(null);
+
+      // Check if pass belongs to another business
+      const parsed = parsePassFromUrlOrPayload(barcodePayload);
+      if (parsed.issuedBusinessId && currentBusiness && parsed.issuedBusinessId !== currentBusiness.id) {
+        const isAuthorized = memberships.some(
+          m => m.businessId === parsed.issuedBusinessId && m.status === 'ACTIVE'
+        ) || Boolean(user?.isSuperAdmin);
+
+        if (isAuthorized) {
+          // Switch tenant to the authorized business workspace
+          const switchResult = await switchBusiness(parsed.issuedBusinessId);
+          if (!switchResult.success) {
+            setScanAlert({
+              type: 'error',
+              message: switchResult.error || 'Failed to switch to authorized business workspace.',
+              canEnroll: false,
+            });
+            setSelectedCustomer(null);
+          } else {
+            const searchTarget = parsed.passToken || barcodePayload.trim();
+            window.location.hash = `terminal?pass=${encodeURIComponent(searchTarget)}`;
+          }
+          return;
+        } else {
+          // User is NOT authorized for the issuing business
+          let targetName = '';
+          try {
+            const res = await fetch(`/api/auth/business-info/${parsed.issuedBusinessId}`);
+            if (res.ok) {
+              const data = await res.json();
+              targetName = data.name;
+            }
+          } catch {}
+
+          setScanAlert({
+            type: 'error',
+            message: `Access Denied: This pass was issued by ${targetName ? `"${targetName}"` : 'another business'}. Your account does not have staff permissions for that business.`,
+            canEnroll: false,
+          });
+          setSelectedCustomer(null);
+          return;
+        }
+      }
+
+      const res = await fetch('/api/business/loyalty/scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ barcode: barcodePayload.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setScanAlert({
+          type: 'error',
+          message: data.error || 'Failed to scan customer barcode.',
+          canEnroll: false,
+        });
+        setSelectedCustomer(null);
+        return;
+      }
+      if (data.registered && data.customer) {
+        setSelectedCustomer(data.customer);
+        setSearchResults([data.customer]);
+        setScanAlert(null);
+      } else {
+        setSelectedCustomer(null);
+        setScanAlert({
+          type: 'warning',
+          message: data.message || 'This customer is not registered with this business.',
+          phone: data.suggestedPhone || null,
+          canEnroll: data.canEnroll !== false,
+        });
+      }
+    } catch (err: any) {
+      setScanAlert({
+        type: 'error',
+        message: err.message || 'Error processing barcode scan.',
+        canEnroll: false,
+      });
+      setSelectedCustomer(null);
+    } finally {
+      setIsSearching(false);
+    }
+  }, [currentBusiness, memberships, user?.isSuperAdmin, switchBusiness]);
+
+  // Quick Customer Enrollment submission handler
+  const handleEnrollCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!enrollForm.name.trim() || !enrollForm.phone.trim()) {
+      setEnrollError('Customer name and phone number are required.');
+      return;
+    }
+
+    try {
+      setIsEnrolling(true);
+      setEnrollError(null);
+      const res = await fetch('/api/business/customers', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: enrollForm.name.trim(),
+          phone: enrollForm.phone.trim(),
+          email: enrollForm.email.trim() || undefined,
+          marketingConsent: enrollForm.marketingConsent,
+        }),
+      });
+
+      if (!res.ok) {
+        const errData = await res.json();
+        throw new Error(errData.error || 'Failed to register customer');
+      }
+
+      const created = await res.json();
+      setIsEnrollModalOpen(false);
+      setScanAlert(null);
+      setAwardFeedback({
+        type: 'success',
+        message: `Customer ${created.name} enrolled successfully! Ready to award loyalty.`,
+      });
+
+      // Look up and select the newly enrolled customer in the terminal
+      await searchCustomers(created.phone);
+    } catch (err: any) {
+      setEnrollError(err.message || 'Error creating customer');
+    } finally {
+      setIsEnrolling(false);
+    }
+  };
+
+  // Check for scanned QR URL params: e.g. #terminal?pass=REP:PASS:...&customer=+15551234567 or #terminal?customer=+15551234567
   useEffect(() => {
     const parseUrlCustomer = () => {
       const rawHash = window.location.hash.replace(/^#\/?/, '');
@@ -119,17 +302,20 @@ export const BusinessLoyaltyView: React.FC = () => {
         queryStr = window.location.search.slice(1);
       }
 
-      if (queryStr) {
+      if (rawHash === 'terminal' || rawHash.startsWith('terminal') || rawHash === 'scan') {
+        setActiveTab('terminal');
         const params = new URLSearchParams(queryStr);
-        const customerParam =
-          params.get('customer') ||
-          params.get('phone') ||
-          params.get('id') ||
-          params.get('code');
-        if (customerParam && customerParam.trim()) {
-          const clean = customerParam.trim();
+        if (params.get('scan') === '1' || rawHash === 'scan') {
+          setIsScannerOpen(true);
+        }
+      }
+
+      if (queryStr) {
+        const parsed = parsePassFromUrlOrPayload(queryStr);
+        if (parsed.passToken || parsed.targetCustomer) {
           setActiveTab('terminal');
-          setSearchQuery(clean);
+          const scanTarget = parsed.passToken || parsed.targetCustomer!;
+          handleScanBarcode(scanTarget);
         }
       }
     };
@@ -137,19 +323,36 @@ export const BusinessLoyaltyView: React.FC = () => {
     parseUrlCustomer();
     window.addEventListener('hashchange', parseUrlCustomer);
     return () => window.removeEventListener('hashchange', parseUrlCustomer);
-  }, []);
+  }, [handleScanBarcode]);
 
   // Search customers for terminal (stable callback without selectedCustomer dependency)
   const searchCustomers = useCallback(async (query: string) => {
     try {
       setIsSearching(true);
       let cleanQuery = query.trim();
+
+      // If query is a pass token or URL containing pass/customer, route directly to handleScanBarcode
+      if (
+        cleanQuery.includes('pass=') ||
+        cleanQuery.startsWith('REP:PASS:') ||
+        cleanQuery.startsWith('REPLOYTY:PASS:')
+      ) {
+        await handleScanBarcode(cleanQuery);
+        return;
+      }
+
       if (cleanQuery.includes('customer=')) {
         const match = cleanQuery.match(/[?&]customer=([^&#]+)/);
         if (match) {
           cleanQuery = decodeURIComponent(match[1]).trim();
         }
       }
+
+      // If empty query, clear alert
+      if (!cleanQuery) {
+        setScanAlert(null);
+      }
+
       const url = `/api/business/loyalty/customers${cleanQuery ? `?search=${encodeURIComponent(cleanQuery)}` : ''}`;
       const res = await fetch(url);
       if (res.ok) {
@@ -167,8 +370,17 @@ export const BusinessLoyaltyView: React.FC = () => {
           );
           if (exactMatch) {
             setSelectedCustomer(exactMatch);
+            setScanAlert(null);
           } else if (data.length === 1) {
             setSelectedCustomer(data[0]);
+            setScanAlert(null);
+          }
+        } else if (cleanQuery && Array.isArray(data) && data.length === 0) {
+          // If query had digits (phone search) or UUID, resolve via barcode scan to check cross-business status
+          const hasPhoneDigits = cleanQuery.replace(/\D/g, '').length >= 7;
+          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanQuery);
+          if (hasPhoneDigits || isUuid) {
+            await handleScanBarcode(cleanQuery);
           }
         } else {
           // If current selected customer is in results, refresh their state
@@ -184,7 +396,7 @@ export const BusinessLoyaltyView: React.FC = () => {
     } finally {
       setIsSearching(false);
     }
-  }, []);
+  }, [handleScanBarcode]);
 
   // Search on initial terminal load or query change
   useEffect(() => {
@@ -691,6 +903,28 @@ export const BusinessLoyaltyView: React.FC = () => {
         >
           <Clock size={isMobile ? 16 : 18} /> {isMobile ? `Ledger (${historyTotal})` : `Activity Ledger (${historyTotal})`}
         </button>
+
+        {/* Global Tab-Level Scan Customer QR Button */}
+        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center' }}>
+          <Button
+            variant="primary"
+            onClick={() => setIsScannerOpen(true)}
+            style={{
+              padding: isMobile ? '8px 12px' : '8px 16px',
+              fontSize: isMobile ? '12px' : '13px',
+              fontWeight: 600,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '6px',
+              minHeight: isMobile ? '38px' : '40px',
+              whiteSpace: 'nowrap',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+            title="Scan customer Member Identification Pass QR"
+          >
+            <QrCode size={16} /> Scan Customer QR
+          </Button>
+        </div>
       </div>
 
       {/* TAB 1: STAFF AWARDING TERMINAL */}
@@ -736,15 +970,47 @@ export const BusinessLoyaltyView: React.FC = () => {
                       </div>
                     </div>
 
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setSelectedCustomer(null)}
-                      style={{ minHeight: '38px', padding: '0 12px', fontSize: '12px' }}
-                    >
-                      Change Customer
-                    </Button>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      {canViewLoyalty && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setIsScannerOpen(true)}
+                          style={{ minHeight: '38px', padding: '0 12px', fontSize: '12px', gap: '6px' }}
+                        >
+                          <QrCode size={14} /> Scan Pass
+                        </Button>
+                      )}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setSelectedCustomer(null)}
+                        style={{ minHeight: '38px', padding: '0 12px', fontSize: '12px' }}
+                      >
+                        Change Customer
+                      </Button>
+                    </div>
                   </div>
+
+                  {/* View-Only RBAC Notice if staff cannot award */}
+                  {!canManageLoyalty && (
+                    <div
+                      style={{
+                        padding: '10px 14px',
+                        borderRadius: '8px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                        color: '#64748B',
+                        fontSize: '12px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                      }}
+                    >
+                      <AlertCircle size={16} />
+                      <span>View-only mode: Awarding stamps and adjusting points requires operational loyalty permissions.</span>
+                    </div>
+                  )}
 
                   {/* Stamp or Points Workflow */}
                   {activeProgram?.type === 'STAMP' || selectedCustomer.activeProgramType === 'STAMP' ? (
@@ -790,7 +1056,7 @@ export const BusinessLoyaltyView: React.FC = () => {
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                         <Button
                           variant="primary"
-                          disabled={isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
+                          disabled={!canManageLoyalty || isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
                           onClick={() => handleAwardStamps(1)}
                           style={{ width: '100%', minHeight: '46px', fontSize: '15px', fontWeight: 700, justifyContent: 'center', gap: '8px' }}
                         >
@@ -800,7 +1066,7 @@ export const BusinessLoyaltyView: React.FC = () => {
                         <div style={{ display: 'flex', gap: '8px' }}>
                           <Button
                             variant="outline"
-                            disabled={isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
+                            disabled={!canManageLoyalty || isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
                             onClick={() => handleAwardStamps(2)}
                             style={{ flex: 1, minHeight: '42px', fontSize: '13px', justifyContent: 'center' }}
                           >
@@ -808,6 +1074,7 @@ export const BusinessLoyaltyView: React.FC = () => {
                           </Button>
                           <Button
                             variant="outline"
+                            disabled={!canManageLoyalty}
                             onClick={() => setIsAdjustModalOpen(true)}
                             style={{ flex: 1, minHeight: '42px', fontSize: '13px', justifyContent: 'center', gap: '6px' }}
                           >
@@ -849,7 +1116,7 @@ export const BusinessLoyaltyView: React.FC = () => {
                         </div>
                         <Button
                           variant="primary"
-                          disabled={isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
+                          disabled={!canManageLoyalty || isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
                           onClick={handleAwardPoints}
                           style={{ width: '100%', minHeight: '46px', justifyContent: 'center', gap: '8px', fontSize: '15px', fontWeight: 700 }}
                         >
@@ -874,6 +1141,17 @@ export const BusinessLoyaltyView: React.FC = () => {
                   </div>
                   <span style={{ fontSize: '12px', color: '#94A3B8' }}>{searchResults.length} found</span>
                 </div>
+
+                {/* Scan Customer QR Action Button */}
+                {canViewLoyalty && (
+                  <Button
+                    variant="primary"
+                    onClick={() => setIsScannerOpen(true)}
+                    style={{ width: '100%', minHeight: '44px', justifyContent: 'center', gap: '8px', fontWeight: 600, fontSize: '14px' }}
+                  >
+                    <QrCode size={18} /> Scan Customer QR
+                  </Button>
+                )}
 
                 <Input
                   placeholder="Search customer name or phone..."
@@ -975,6 +1253,17 @@ export const BusinessLoyaltyView: React.FC = () => {
                 <span style={{ fontSize: '12px', color: '#94A3B8' }}>{searchResults.length} found</span>
               </div>
 
+              {/* Scan Customer QR Action Button */}
+              {canViewLoyalty && (
+                <Button
+                  variant="primary"
+                  onClick={() => setIsScannerOpen(true)}
+                  style={{ width: '100%', minHeight: '42px', justifyContent: 'center', gap: '8px', fontWeight: 600 }}
+                >
+                  <QrCode size={18} /> Scan Customer QR
+                </Button>
+              )}
+
               <div style={{ position: 'relative' }}>
                 <Input
                   placeholder="Search name or phone..."
@@ -982,6 +1271,60 @@ export const BusinessLoyaltyView: React.FC = () => {
                   onChange={e => setSearchQuery(e.target.value)}
                 />
               </div>
+
+              {/* Scanned Barcode Alert Banner */}
+              {scanAlert && (
+                <div
+                  style={{
+                    padding: '12px 14px',
+                    borderRadius: '10px',
+                    backgroundColor: scanAlert.type === 'warning' ? '#FFFBEB' : '#FEF2F2',
+                    border: `1px solid ${scanAlert.type === 'warning' ? '#FDE68A' : '#FECACA'}`,
+                    color: scanAlert.type === 'warning' ? '#92400E' : '#991B1B',
+                    fontSize: '13px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '8px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 600 }}>
+                    <AlertCircle size={18} />
+                    <span>{scanAlert.message}</span>
+                  </div>
+                  {scanAlert.phone && (
+                    <div style={{ fontSize: '12px', color: '#78350F' }}>
+                      Customer Phone: <span style={{ fontFamily: 'monospace', fontWeight: 600 }}>{scanAlert.phone}</span>
+                    </div>
+                  )}
+                  {scanAlert.canEnroll && (
+                    <div style={{ display: 'flex', gap: '8px', marginTop: '4px' }}>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          setEnrollForm({
+                            name: '',
+                            phone: scanAlert.phone || '',
+                            email: '',
+                            marketingConsent: true,
+                          });
+                          setEnrollError(null);
+                          setIsEnrollModalOpen(true);
+                        }}
+                      >
+                        Enroll Customer
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setScanAlert(null)}
+                      >
+                        Dismiss
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Results Roster */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', maxHeight: '480px', overflowY: 'auto' }}>
@@ -1089,17 +1432,56 @@ export const BusinessLoyaltyView: React.FC = () => {
               )}
 
               {!selectedCustomer ? (
-                <Card style={{ padding: '48px 24px', textAlign: 'center' }}>
-                  <div style={{ width: '56px', height: '56px', borderRadius: '16px', backgroundColor: '#EEF2FF', color: '#4F6BFF', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginBottom: '14px' }}>
-                    <Award size={28} />
-                  </div>
-                  <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#0F172A', margin: '0 0 6px 0' }}>
-                    Select a Customer to Award Loyalty
-                  </h3>
-                  <p style={{ fontSize: '14px', color: '#64748B', maxWidth: '420px', margin: '0 auto' }}>
-                    Choose an existing customer from the lookup list on the left or search by phone number to award stamps or points.
-                  </p>
-                </Card>
+                scanAlert && scanAlert.type === 'warning' ? (
+                  <Card style={{ padding: '48px 24px', textAlign: 'center', borderColor: '#FDE68A', backgroundColor: '#FFFDF5' }}>
+                    <div style={{ width: '56px', height: '56px', borderRadius: '16px', backgroundColor: '#FEF3C7', color: '#D97706', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginBottom: '14px' }}>
+                      <AlertCircle size={28} />
+                    </div>
+                    <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#92400E', margin: '0 0 6px 0' }}>
+                      This customer is not registered with this business.
+                    </h3>
+                    <p style={{ fontSize: '14px', color: '#78350F', maxWidth: '420px', margin: '0 auto 20px auto' }}>
+                      The scanned barcode or customer {scanAlert.phone ? `(${scanAlert.phone})` : ''} does not belong to this business. Would you like to enroll them in your loyalty program?
+                    </p>
+                    {scanAlert.canEnroll && (
+                      <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
+                        <Button
+                          variant="primary"
+                          onClick={() => {
+                            setEnrollForm({
+                              name: '',
+                              phone: scanAlert.phone || '',
+                              email: '',
+                              marketingConsent: true,
+                            });
+                            setEnrollError(null);
+                            setIsEnrollModalOpen(true);
+                          }}
+                        >
+                          Enroll Customer
+                        </Button>
+                        <Button
+                          variant="outline"
+                          onClick={() => setScanAlert(null)}
+                        >
+                          Dismiss
+                        </Button>
+                      </div>
+                    )}
+                  </Card>
+                ) : (
+                  <Card style={{ padding: '48px 24px', textAlign: 'center' }}>
+                    <div style={{ width: '56px', height: '56px', borderRadius: '16px', backgroundColor: '#EEF2FF', color: '#4F6BFF', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', marginBottom: '14px' }}>
+                      <Award size={28} />
+                    </div>
+                    <h3 style={{ fontSize: '18px', fontWeight: 700, color: '#0F172A', margin: '0 0 6px 0' }}>
+                      Select a Customer to Award Loyalty
+                    </h3>
+                    <p style={{ fontSize: '14px', color: '#64748B', maxWidth: '420px', margin: '0 auto' }}>
+                      Choose an existing customer from the lookup list on the left or search by phone number to award stamps or points.
+                    </p>
+                  </Card>
+                )
               ) : (
                 <Card style={{ padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px' }}>
                   {/* Customer Identity Banner */}
@@ -1116,16 +1498,47 @@ export const BusinessLoyaltyView: React.FC = () => {
                       </div>
                     </div>
 
-                    <div style={{ textAlign: 'right' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                      {canViewLoyalty && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setIsScannerOpen(true)}
+                          style={{ gap: '6px' }}
+                        >
+                          <QrCode size={14} /> Scan Pass
+                        </Button>
+                      )}
                       <Button
                         variant="outline"
                         size="sm"
+                        disabled={!canManageLoyalty}
                         onClick={() => setIsAdjustModalOpen(true)}
                       >
                         <Sliders size={14} /> Adjust Balance
                       </Button>
                     </div>
                   </div>
+
+                  {/* View-Only RBAC Notice if staff cannot award */}
+                  {!canManageLoyalty && (
+                    <div
+                      style={{
+                        padding: '10px 14px',
+                        borderRadius: '8px',
+                        backgroundColor: '#F8FAFC',
+                        border: '1px solid #E2E8F0',
+                        color: '#64748B',
+                        fontSize: '12px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                      }}
+                    >
+                      <AlertCircle size={16} />
+                      <span>View-only mode: Awarding stamps and adjusting points requires operational loyalty permissions.</span>
+                    </div>
+                  )}
 
                   {/* Live Loyalty Progress Display */}
                   {activeProgram?.type === 'STAMP' || selectedCustomer.activeProgramType === 'STAMP' ? (
@@ -1175,7 +1588,7 @@ export const BusinessLoyaltyView: React.FC = () => {
                         <Button
                           variant="primary"
                           size="md"
-                          disabled={isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
+                          disabled={!canManageLoyalty || isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
                           onClick={() => handleAwardStamps(1)}
                         >
                           <Plus size={16} /> +1 Stamp
@@ -1183,7 +1596,7 @@ export const BusinessLoyaltyView: React.FC = () => {
                         <Button
                           variant="outline"
                           size="md"
-                          disabled={isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
+                          disabled={!canManageLoyalty || isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
                           onClick={() => handleAwardStamps(2)}
                         >
                           <Plus size={16} /> +2 Stamps
@@ -1208,7 +1621,7 @@ export const BusinessLoyaltyView: React.FC = () => {
                           <Button
                             variant="outline"
                             size="md"
-                            disabled={isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
+                            disabled={!canManageLoyalty || isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
                             onClick={() => handleAwardStamps(customStamps)}
                           >
                             Award Custom
@@ -1251,7 +1664,7 @@ export const BusinessLoyaltyView: React.FC = () => {
                           <div style={{ marginTop: '22px' }}>
                             <Button
                               variant="primary"
-                              disabled={isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
+                              disabled={!canManageLoyalty || isSubmittingAward || !activeProgram || activeProgram.status !== 'ACTIVE'}
                               onClick={handleAwardPoints}
                             >
                               <Plus size={16} /> Award Points
@@ -1774,6 +2187,94 @@ export const BusinessLoyaltyView: React.FC = () => {
           </div>
         </div>
       </Modal>
+      {/* MODAL: Customer Enrollment */}
+      <Modal
+        isOpen={isEnrollModalOpen}
+        onClose={() => setIsEnrollModalOpen(false)}
+        title="Enroll Customer in Loyalty Program"
+      >
+        <form onSubmit={handleEnrollCustomer} style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+          {enrollError && (
+            <div
+              style={{
+                padding: '10px 14px',
+                borderRadius: '8px',
+                backgroundColor: '#FEF2F2',
+                border: '1px solid #FECACA',
+                color: '#991B1B',
+                fontSize: '13px',
+              }}
+            >
+              {enrollError}
+            </div>
+          )}
+
+          <div style={{ fontSize: '13px', color: '#64748B' }}>
+            Register customer to earn stamps or points and unlock exclusive rewards with your business.
+          </div>
+
+          <Input
+            label="Customer Full Name *"
+            placeholder="e.g. Jane Doe"
+            value={enrollForm.name}
+            onChange={e => setEnrollForm(prev => ({ ...prev, name: e.target.value }))}
+            required
+            autoFocus
+          />
+
+          <Input
+            label="Phone Number *"
+            placeholder="e.g. +1 555-123-4567"
+            value={enrollForm.phone}
+            onChange={e => setEnrollForm(prev => ({ ...prev, phone: e.target.value }))}
+            required
+          />
+
+          <Input
+            label="Email Address (Optional)"
+            placeholder="e.g. jane@example.com"
+            type="email"
+            value={enrollForm.email}
+            onChange={e => setEnrollForm(prev => ({ ...prev, email: e.target.value }))}
+          />
+
+          <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px', color: '#334155', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={enrollForm.marketingConsent}
+              onChange={e => setEnrollForm(prev => ({ ...prev, marketingConsent: e.target.checked }))}
+            />
+            Customer gave verbal consent to join loyalty program
+          </label>
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '8px' }}>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setIsEnrollModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={isEnrolling || !enrollForm.name.trim() || !enrollForm.phone.trim()}
+            >
+              {isEnrolling ? 'Enrolling...' : 'Complete Enrollment'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Staff QR Scanner Modal */}
+      <StaffQrScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onScan={async (scannedPayload) => {
+          await handleScanBarcode(scannedPayload);
+        }}
+        currentBusinessName={currentBusiness?.name}
+      />
     </div>
   );
 };

@@ -154,6 +154,7 @@ export const CustomerProfileView: React.FC = () => {
       <MemberIdentificationPass
         customerPhone={customer?.phone}
         customerId={customer?.id}
+        businessId={business?.id}
         customerName={customer?.name || 'Valued Customer'}
         businessName={business?.name}
         businessLogo={business?.logo}

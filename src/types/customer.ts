@@ -30,6 +30,21 @@ export interface PublicQrResolution {
     code: string;
     type: string;
   } | null;
+  nfcCard?: {
+    id: string;
+    shortCode: string;
+    purpose: string;
+    status: string;
+  } | null;
+  isNfc?: boolean;
+  experienceType?: string;
+  assignedCustomer?: {
+    id: string;
+    name: string;
+    maskedPhone: string;
+    stampsBalance: number;
+    pointsBalance: number;
+  } | null;
   business: PublicBusinessContext;
   branch: PublicBranchContext | null;
 }

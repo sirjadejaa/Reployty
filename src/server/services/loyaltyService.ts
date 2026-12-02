@@ -816,15 +816,32 @@ export async function getBusinessLoyaltyHistory(
  * Searches customers for the staff awarding terminal.
  * Returns customers matching name/phone with their active loyalty card.
  */
+/**
+ * Searches customers for the staff awarding terminal.
+ * Returns customers matching name/phone/ID with their active loyalty card.
+ * Strictly scoped to ctx.businessId.
+ */
 export async function searchLoyaltyCustomers(ctx: TenantContext, query?: string) {
   requirePermission(ctx, 'LOYALTY_VIEW');
 
-  const trimmed = query?.trim() || '';
+  let trimmed = query?.trim() || '';
+  if (trimmed.includes('customer=')) {
+    const match = trimmed.match(/[?&]customer=([^&#]+)/);
+    if (match) {
+      trimmed = decodeURIComponent(match[1]).trim();
+    }
+  }
+  const passMatch = trimmed.match(/^(?:REP|REPLOYTY):PASS:([^:]+):([^:]+)$/i);
+  if (passMatch) {
+    trimmed = passMatch[2].trim();
+  }
 
   const activeProgram = await prisma.loyaltyProgram.findFirst({
     where: { businessId: ctx.businessId, status: 'ACTIVE' },
     orderBy: { updatedAt: 'desc' },
   });
+
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed);
 
   const customers = await prisma.customer.findMany({
     where: {
@@ -832,7 +849,8 @@ export async function searchLoyaltyCustomers(ctx: TenantContext, query?: string)
       ...(trimmed
         ? {
             OR: [
-              { name: { contains: trimmed, mode: 'insensitive' } },
+              ...(isUuid ? [{ id: trimmed }] : []),
+              { name: { contains: trimmed, mode: 'insensitive' as const } },
               { phone: { contains: trimmed } },
             ],
           }
@@ -878,6 +896,346 @@ export async function searchLoyaltyCustomers(ctx: TenantContext, query?: string)
       targetStamps: activeProgram?.targetStamps || 10,
     };
   });
+}
+
+export interface BarcodeResolutionResult {
+  registered: boolean;
+  message?: string | null;
+  canEnroll?: boolean;
+  suggestedPhone?: string | null;
+  issuedBusinessId?: string | null;
+  issuedBusinessName?: string | null;
+  error?: string;
+  customer?: {
+    id: string;
+    name: string;
+    phone: string;
+    totalVisits: number;
+    stampsBalance: number;
+    pointsBalance: number;
+    lastVisitAt: Date | null;
+    card: {
+      id: string;
+      stampsCollected: number;
+      totalStampsNeeded: number;
+      pointsBalance: number;
+      status: string;
+    } | null;
+    activeProgramType: string;
+    targetStamps: number;
+  } | null;
+}
+
+export interface ParsedLoyaltyBarcode {
+  raw: string;
+  issuedBusinessId?: string;
+  targetCustomerId?: string;
+  targetPhone?: string;
+  passToken?: string;
+  isRecognizedFormat: boolean;
+}
+
+/**
+ * Robust barcode parser supporting opaque tokens, URLs, phone numbers, and UUIDs.
+ */
+export function parseLoyaltyBarcode(rawInput: string): ParsedLoyaltyBarcode {
+  const raw = (rawInput || '').trim();
+  if (!raw) {
+    return { raw, isRecognizedFormat: false };
+  }
+
+  let issuedBusinessId: string | undefined;
+  let targetCustomerId: string | undefined;
+  let targetPhone: string | undefined;
+  let passToken: string | undefined;
+
+  // 1. URL / Query string parsing
+  if (
+    raw.includes('#') ||
+    raw.includes('?') ||
+    raw.includes('pass=') ||
+    raw.includes('customer=') ||
+    raw.startsWith('http://') ||
+    raw.startsWith('https://')
+  ) {
+    try {
+      const queryIdx = raw.indexOf('?');
+      const hashIdx = raw.indexOf('#');
+      let searchStr = raw;
+      if (queryIdx !== -1) {
+        searchStr = raw.slice(queryIdx + 1);
+      } else if (hashIdx !== -1) {
+        searchStr = raw.slice(hashIdx + 1);
+        if (searchStr.includes('?')) {
+          searchStr = searchStr.slice(searchStr.indexOf('?') + 1);
+        }
+      }
+      const params = new URLSearchParams(searchStr);
+
+      const passParam = params.get('pass');
+      const custParam = params.get('customer') || params.get('phone') || params.get('id') || params.get('code');
+
+      if (passParam) {
+        const cleanPass = decodeURIComponent(passParam).trim();
+        passToken = cleanPass;
+        const passMatch = cleanPass.match(/^(?:REP|REPLOYTY):PASS:([^:]+):([^:]+)$/i);
+        if (passMatch) {
+          issuedBusinessId = passMatch[1].trim();
+          targetCustomerId = passMatch[2].trim();
+        }
+      }
+
+      if (custParam) {
+        const cleanCust = decodeURIComponent(custParam).trim();
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCust);
+        if (isUuid) {
+          targetCustomerId = targetCustomerId || cleanCust;
+        } else if (/^\+?[0-9\s\-()]{7,20}$/.test(cleanCust)) {
+          targetPhone = cleanCust;
+        } else {
+          const passMatch = cleanCust.match(/^(?:REP|REPLOYTY):PASS:([^:]+):([^:]+)$/i);
+          if (passMatch) {
+            issuedBusinessId = issuedBusinessId || passMatch[1].trim();
+            targetCustomerId = targetCustomerId || passMatch[2].trim();
+          }
+        }
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  // 2. Direct Pass token check: REP:PASS:<bizId>:<custId>
+  if (!targetCustomerId) {
+    const directPassMatch = raw.match(/^(?:REP|REPLOYTY):PASS:([^:]+):([^:]+)$/i);
+    if (directPassMatch) {
+      issuedBusinessId = directPassMatch[1].trim();
+      targetCustomerId = directPassMatch[2].trim();
+      passToken = raw;
+    }
+  }
+
+  // 3. Direct UUID check
+  if (!targetCustomerId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)) {
+    targetCustomerId = raw;
+  }
+
+  // 4. Direct phone check
+  if (!targetPhone && /^\+?[0-9\s\-()]{7,20}$/.test(raw)) {
+    targetPhone = raw;
+  }
+
+  const isRecognizedFormat = Boolean(targetCustomerId || targetPhone || passToken);
+  return {
+    raw,
+    issuedBusinessId,
+    targetCustomerId,
+    targetPhone,
+    passToken,
+    isRecognizedFormat,
+  };
+}
+
+/**
+ * Resolves a scanned customer barcode in the context of the authenticated business.
+ * Strictly guarantees tenant isolation:
+ * - Verified active business ctx.businessId determines scope.
+ * - If pass was issued by a different business: returns unregistered without leaking foreign data or silently switching.
+ * - If customer belongs to active business: loads their loyalty card and status.
+ * - If customer belongs to another business and is NOT registered in active business:
+ *   returns registered: false with clear unregistered message without leaking other business data.
+ * - If barcode is invalid: safely fails without performing any mutation.
+ */
+export async function resolveLoyaltyBarcode(
+  ctx: TenantContext,
+  barcodePayload: string
+): Promise<BarcodeResolutionResult> {
+  requirePermission(ctx, 'LOYALTY_VIEW');
+
+  const parsed = parseLoyaltyBarcode(barcodePayload);
+  if (!parsed.isRecognizedFormat) {
+    return {
+      registered: false,
+      error: 'INVALID_BARCODE',
+      message: 'Invalid or unrecognized barcode format.',
+      canEnroll: false,
+      customer: null,
+    };
+  }
+
+  // 1. Explicit Cross-Business Pass Check:
+  // If the pass was explicitly issued for a different business, it must NEVER resolve or mutate
+  // loyalty records in this active business workspace.
+  if (parsed.issuedBusinessId && parsed.issuedBusinessId !== ctx.businessId) {
+    const [externalCustomer, issuedBusiness] = await Promise.all([
+      parsed.targetCustomerId
+        ? prisma.customer.findUnique({
+            where: { id: parsed.targetCustomerId },
+            select: { id: true, businessId: true, phone: true },
+          })
+        : null,
+      prisma.business.findUnique({
+        where: { id: parsed.issuedBusinessId },
+        select: { id: true, name: true },
+      }),
+    ]);
+
+    return {
+      registered: false,
+      message: 'This customer is not registered with this business.',
+      issuedBusinessId: parsed.issuedBusinessId,
+      issuedBusinessName: issuedBusiness?.name || null,
+      canEnroll: true,
+      suggestedPhone: externalCustomer?.phone || parsed.targetPhone || null,
+      customer: null,
+    };
+  }
+
+  // Active program for the verified business
+  const activeProgram = await prisma.loyaltyProgram.findFirst({
+    where: { businessId: ctx.businessId, status: 'ACTIVE' },
+    orderBy: { updatedAt: 'desc' },
+  });
+
+  const cardSelect = activeProgram
+    ? {
+        where: { programId: activeProgram.id },
+        select: {
+          id: true,
+          stampsCollected: true,
+          totalStampsNeeded: true,
+          pointsBalance: true,
+          status: true,
+        },
+      }
+    : false;
+
+  const formatCustomerResult = (c: any) => {
+    const card = c.loyaltyCards?.[0] || null;
+    return {
+      id: c.id,
+      name: c.name,
+      phone: c.phone,
+      totalVisits: c.totalVisits,
+      stampsBalance: c.stampsBalance,
+      pointsBalance: c.pointsBalance,
+      lastVisitAt: c.lastVisitAt,
+      card: card
+        ? {
+            id: card.id,
+            stampsCollected: card.stampsCollected,
+            totalStampsNeeded: card.totalStampsNeeded,
+            pointsBalance: card.pointsBalance,
+            status: card.status,
+          }
+        : null,
+      activeProgramType: activeProgram?.type || 'STAMP',
+      targetStamps: activeProgram?.targetStamps || 10,
+    };
+  };
+
+  // Case 1: Target customer ID was extracted (and either issuedBusinessId === ctx.businessId or not set)
+  if (parsed.targetCustomerId) {
+    // Check if customer belongs to the authenticated active business
+    const directCustomer = await prisma.customer.findFirst({
+      where: {
+        id: parsed.targetCustomerId,
+        businessId: ctx.businessId,
+      },
+      include: {
+        loyaltyCards: cardSelect,
+      },
+    });
+
+    if (directCustomer) {
+      return {
+        registered: true,
+        customer: formatCustomerResult(directCustomer),
+      };
+    }
+
+    // Customer ID is not in active business. Check if it exists in any other business.
+    const externalCustomer = await prisma.customer.findUnique({
+      where: { id: parsed.targetCustomerId },
+      select: { id: true, businessId: true, phone: true },
+    });
+
+    if (externalCustomer) {
+      // Customer is enrolled in another business, but NOT in this business.
+      return {
+        registered: false,
+        message: 'This customer is not registered with this business.',
+        canEnroll: true,
+        suggestedPhone: externalCustomer.phone,
+        customer: null,
+      };
+    }
+  }
+
+  // Case 2: Target phone was identified
+  if (parsed.targetPhone) {
+    const rawPhone = parsed.targetPhone.trim();
+    let phoneCustomer = await prisma.customer.findUnique({
+      where: {
+        businessId_phone: {
+          businessId: ctx.businessId,
+          phone: rawPhone,
+        },
+      },
+      include: {
+        loyaltyCards: cardSelect,
+      },
+    });
+
+    if (!phoneCustomer) {
+      const digits = rawPhone.replace(/\D/g, '');
+      if (digits.length >= 7) {
+        const candidates = await prisma.customer.findMany({
+          where: { businessId: ctx.businessId },
+          take: 20,
+          include: {
+            loyaltyCards: cardSelect,
+          },
+        });
+        phoneCustomer = candidates.find(c => c.phone.replace(/\D/g, '').endsWith(digits.slice(-10))) || null;
+      }
+    }
+
+    if (phoneCustomer) {
+      return {
+        registered: true,
+        customer: formatCustomerResult(phoneCustomer),
+      };
+    }
+
+    // Phone not registered in active business
+    return {
+      registered: false,
+      message: 'This customer is not registered with this business.',
+      canEnroll: true,
+      suggestedPhone: rawPhone,
+      customer: null,
+    };
+  }
+
+  // Case 3: Pass token had issued business, but neither customer nor phone found
+  if (parsed.issuedBusinessId && parsed.issuedBusinessId !== ctx.businessId) {
+    return {
+      registered: false,
+      message: 'This customer is not registered with this business.',
+      canEnroll: true,
+      customer: null,
+    };
+  }
+
+  // Unknown or invalid
+  return {
+    registered: false,
+    error: 'INVALID_BARCODE',
+    message: 'Invalid or unrecognized barcode format.',
+    canEnroll: false,
+    customer: null,
+  };
 }
 
 // ============================================================================

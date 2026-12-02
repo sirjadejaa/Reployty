@@ -184,6 +184,19 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--space-3)' }}>
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              window.location.hash = 'terminal?scan=1';
+              onNavigate?.('terminal');
+            }}
+            style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, boxShadow: 'var(--shadow-sm)' }}
+          >
+            <QrCode size={15} />
+            Scan Customer QR
+          </Button>
+
           {activeQr && (
             <Button
               variant="outline"

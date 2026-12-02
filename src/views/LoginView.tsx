@@ -6,9 +6,15 @@ import { Input } from '../components/ui/Input';
 
 interface LoginViewProps {
   onNavigateForgotPassword?: () => void;
+  onNavigateHome?: () => void;
+  onNavigateGetStarted?: () => void;
 }
 
-export const LoginView: React.FC<LoginViewProps> = ({ onNavigateForgotPassword }) => {
+export const LoginView: React.FC<LoginViewProps> = ({
+  onNavigateForgotPassword,
+  onNavigateHome,
+  onNavigateGetStarted,
+}) => {
   const { login } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -54,6 +60,52 @@ export const LoginView: React.FC<LoginViewProps> = ({ onNavigateForgotPassword }
         background: 'radial-gradient(ellipse at 50% 10%, rgba(79, 107, 255, 0.08) 0%, var(--color-bg) 70%)',
       }}
     >
+      {/* Back to Website Navigation */}
+      <div style={{ width: '100%', maxWidth: 440, marginBottom: 'var(--space-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <button
+          type="button"
+          onClick={() => {
+            if (onNavigateHome) {
+              onNavigateHome();
+            } else {
+              window.location.hash = '';
+            }
+          }}
+          style={{
+            background: 'none',
+            border: 'none',
+            color: 'var(--color-text-secondary)',
+            fontSize: 'var(--font-size-sm)',
+            cursor: 'pointer',
+            padding: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            fontWeight: 500,
+          }}
+        >
+          ← Back to Reployty website
+        </button>
+
+        {onNavigateGetStarted && (
+          <button
+            type="button"
+            onClick={onNavigateGetStarted}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: 'var(--color-primary)',
+              fontSize: 'var(--font-size-sm)',
+              cursor: 'pointer',
+              padding: 0,
+              fontWeight: 600,
+            }}
+          >
+            Apply for workspace →
+          </button>
+        )}
+      </div>
+
       {/* Brand Header */}
       <div style={{ textAlign: 'center', marginBottom: 'var(--space-8)' }}>
         <div

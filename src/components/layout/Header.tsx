@@ -1,9 +1,10 @@
 import React from 'react';
-import { Menu, Bell } from 'lucide-react';
+import { Menu, Bell, QrCode } from 'lucide-react';
 import { AdminRoute } from '../../types/loyalty';
 import { useTenant } from '../../context/TenantContext';
 import { SearchInput } from '../ui/SearchInput';
 import { Avatar } from '../ui/Avatar';
+import { Button } from '../ui/Button';
 import { useToast } from '../../context/ToastContext';
 
 export interface HeaderProps {
@@ -33,6 +34,7 @@ const ROUTE_TITLES: Record<AdminRoute, { title: string; breadcrumb: string }> = 
   'settings-staff': { title: 'Staff Management', breadcrumb: 'Settings' },
   'settings-branding': { title: 'Branding & Logo', breadcrumb: 'Settings' },
   'settings-messaging': { title: 'Messaging & Providers', breadcrumb: 'Settings' },
+  'nfc-cards': { title: 'NFC Cards & Physical Tags', breadcrumb: 'Loyalty' },
   billing: { title: 'Billing & Subscriptions', breadcrumb: 'Settings' },
   'design-system': { title: 'Design System & Component Library', breadcrumb: 'Source of Truth' },
   'customer-preview': { title: 'Customer Experience Preview', breadcrumb: 'Mobile View' },
@@ -109,6 +111,30 @@ export const Header: React.FC<HeaderProps> = ({
       </div>
 
       <div className="header-actions">
+        {/* Quick Action: Scan Customer QR */}
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => {
+            window.location.hash = 'terminal?scan=1';
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            height: '36px',
+            padding: '0 12px',
+            fontSize: '13px',
+            fontWeight: 600,
+            whiteSpace: 'nowrap',
+            boxShadow: 'var(--shadow-sm)',
+          }}
+          title="Scan Customer Member Pass QR"
+        >
+          <QrCode size={16} />
+          <span>Scan Customer QR</span>
+        </Button>
+
         {/* Global search on desktop */}
         <div className="header-search-wrap">
           <SearchInput

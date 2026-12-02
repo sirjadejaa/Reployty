@@ -106,7 +106,117 @@ export async function resolvePublicQr(identifier: string) {
     };
   }
 
-  // 2. Fallback: try resolving by Business.slug directly
+  // 2. Try resolving by NfcCard.cardToken
+  const nfcRecord = await prisma.nfcCard.findUnique({
+    where: { cardToken: cleanId },
+    include: {
+      business: {
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          category: true,
+          description: true,
+          logo: true,
+          coverImage: true,
+          primaryColor: true,
+          secondaryColor: true,
+          themePreset: true,
+          phone: true,
+          email: true,
+          address: true,
+          city: true,
+          status: true,
+          googleReviewUrl: true,
+          instagramUrl: true,
+          facebookUrl: true,
+          branches: {
+            where: { isMainBranch: true, status: 'ACTIVE' },
+            take: 1,
+            select: {
+              id: true,
+              name: true,
+              code: true,
+              address: true,
+            },
+          },
+        },
+      },
+      customer: {
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          stampsBalance: true,
+          pointsBalance: true,
+          status: true,
+        },
+      },
+    },
+  });
+
+  if (nfcRecord) {
+    if (nfcRecord.status === 'REVOKED') {
+      throw new CustomerPwaError('This NFC card has been revoked and is no longer valid', 'CARD_REVOKED');
+    }
+    if (nfcRecord.status === 'INACTIVE') {
+      throw new CustomerPwaError('This NFC card is temporarily inactive', 'CARD_INACTIVE');
+    }
+    if (nfcRecord.business.status !== 'ACTIVE') {
+      throw new CustomerPwaError('This business is currently inactive', 'BUSINESS_INACTIVE');
+    }
+
+    // Safely increment tap count
+    prisma.nfcCard
+      .update({
+        where: { id: nfcRecord.id },
+        data: { tapCount: { increment: 1 }, lastTappedAt: new Date() },
+      })
+      .catch(() => {});
+
+    const mainBranch = nfcRecord.business.branches[0] || null;
+
+    return {
+      qrCode: null,
+      nfcCard: {
+        id: nfcRecord.id,
+        shortCode: nfcRecord.shortCode,
+        purpose: nfcRecord.purpose,
+        status: nfcRecord.status,
+      },
+      business: {
+        id: nfcRecord.business.id,
+        name: nfcRecord.business.name,
+        slug: nfcRecord.business.slug,
+        category: nfcRecord.business.category,
+        description: nfcRecord.business.description,
+        logo: nfcRecord.business.logo,
+        coverImage: nfcRecord.business.coverImage,
+        primaryColor: nfcRecord.business.primaryColor,
+        secondaryColor: nfcRecord.business.secondaryColor,
+        themePreset: nfcRecord.business.themePreset,
+        phone: nfcRecord.business.phone,
+        email: nfcRecord.business.email,
+        address: nfcRecord.business.address,
+        city: nfcRecord.business.city,
+        googleReviewUrl: nfcRecord.business.googleReviewUrl,
+        instagramUrl: nfcRecord.business.instagramUrl,
+        facebookUrl: nfcRecord.business.facebookUrl,
+      },
+      branch: mainBranch,
+      isNfc: true,
+      experienceType: nfcRecord.purpose,
+      assignedCustomer: nfcRecord.customer && nfcRecord.customer.status === 'ACTIVE' ? {
+        id: nfcRecord.customer.id,
+        name: nfcRecord.customer.name,
+        maskedPhone: nfcRecord.customer.phone.length > 4 ? `••••••${nfcRecord.customer.phone.slice(-4)}` : '••••',
+        stampsBalance: nfcRecord.customer.stampsBalance,
+        pointsBalance: nfcRecord.customer.pointsBalance,
+      } : null,
+    };
+  }
+
+  // 3. Fallback: try resolving by Business.slug directly
   const business = await prisma.business.findUnique({
     where: { slug: cleanId },
     select: {

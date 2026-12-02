@@ -57,6 +57,7 @@ export type AdminRoute =
   | 'settings-staff'
   | 'settings-branding'
   | 'settings-messaging'
+  | 'nfc-cards'
   | 'design-system'
   | 'customer-preview';
 

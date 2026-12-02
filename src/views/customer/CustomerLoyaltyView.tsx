@@ -283,6 +283,7 @@ export const CustomerLoyaltyView: React.FC<CustomerLoyaltyViewProps> = ({
           <MemberIdentificationPass
             customerPhone={activeCustomerPhone || customer?.phone}
             customerId={loyaltyData?.customer?.id || customer?.id}
+            businessId={loyaltyData?.business?.id || business?.id || targetBizId}
             customerName={activeCustomerName}
             businessName={activeBusinessName}
             businessLogo={activeBusinessLogo}

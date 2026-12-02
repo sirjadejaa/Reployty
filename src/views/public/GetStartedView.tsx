@@ -24,6 +24,7 @@ import { BusinessCategory } from '@prisma/client';
 
 export interface GetStartedViewProps {
   onNavigateLogin?: () => void;
+  onNavigateHome?: () => void;
 }
 
 const CATEGORY_OPTIONS = [
@@ -39,7 +40,7 @@ const CATEGORY_OPTIONS = [
   { value: 'OTHER', label: 'Other' },
 ];
 
-export const GetStartedView: React.FC<GetStartedViewProps> = ({ onNavigateLogin }) => {
+export const GetStartedView: React.FC<GetStartedViewProps> = ({ onNavigateLogin, onNavigateHome }) => {
   const [currentStep, setCurrentStep] = useState<number>(1);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -329,6 +330,52 @@ export const GetStartedView: React.FC<GetStartedViewProps> = ({ onNavigateLogin 
         background: 'radial-gradient(ellipse at 50% 10%, rgba(79, 107, 255, 0.08) 0%, var(--color-bg-canvas) 70%)',
       }}
     >
+      {/* Back to Website Navigation */}
+      <div style={{ width: '100%', maxWidth: 640, marginBottom: 'var(--space-4)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <button
+          type="button"
+          onClick={() => {
+            if (onNavigateHome) {
+              onNavigateHome();
+            } else {
+              window.location.hash = '';
+            }
+          }}
+          style={{
+            background: 'none',
+            border: 'none',
+            color: 'var(--color-text-secondary)',
+            fontSize: 'var(--font-size-sm)',
+            cursor: 'pointer',
+            padding: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '4px',
+            fontWeight: 500,
+          }}
+        >
+          ← Back to Reployty website
+        </button>
+
+        {onNavigateLogin && (
+          <button
+            type="button"
+            onClick={onNavigateLogin}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: 'var(--color-primary)',
+              fontSize: 'var(--font-size-sm)',
+              cursor: 'pointer',
+              padding: 0,
+              fontWeight: 600,
+            }}
+          >
+            Already have an account? Login →
+          </button>
+        )}
+      </div>
+
       {/* Brand Header */}
       <div style={{ textAlign: 'center', marginBottom: 'var(--space-6)' }}>
         <div

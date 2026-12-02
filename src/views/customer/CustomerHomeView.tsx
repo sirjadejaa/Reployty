@@ -234,6 +234,7 @@ export const CustomerHomeView: React.FC<CustomerHomeViewProps> = ({ onNavigateTa
       <MemberIdentificationPass
         customerPhone={customer?.phone}
         customerId={customer?.id}
+        businessId={business?.id}
         customerName={customer?.name || 'Valued Customer'}
         businessName={business?.name}
         businessLogo={business?.logo}

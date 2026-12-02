@@ -191,6 +191,18 @@ enum QRStatus {
   INACTIVE
 }
 
+enum NfcCardStatus {
+  ACTIVE
+  INACTIVE
+  REVOKED
+}
+
+enum NfcCardPurpose {
+  LOYALTY_MEMBER
+  STORE_LANDING
+  CUSTOMER_REVIEW
+}
+
 enum CampaignChannel {
   WHATSAPP
   SMS
@@ -396,6 +408,7 @@ model Business {
   productCategories   ProductCategory[]
   reviewFeedbacks     ReviewFeedback[]
   qrCodes             QRCode[]
+  nfcCards            NfcCard[]
   customerSessions    CustomerSession[]
   otpChallenges       CustomerOtpChallenge[]
   campaigns           Campaign[]
@@ -556,6 +569,7 @@ model Customer {
   rewardRedemptions RewardRedemption[]
   offerRedemptions  OfferRedemption[]
   reviewFeedbacks   ReviewFeedback[]
+  nfcCards          NfcCard[]
   sessions          CustomerSession[]
   campaignDeliveries CampaignDelivery[]
   automationExecutions AutomationExecution[]
@@ -1027,6 +1041,36 @@ model QRCode {
 
   @@index([businessId, type])
   @@map("qr_codes")
+}
+
+// ============================================================================
+// 8B. NFC CARD INFRASTRUCTURE
+// ============================================================================
+
+model NfcCard {
+  id            String         @id @default(uuid())
+  businessId    String
+  cardToken     String         @unique
+  shortCode     String         @unique
+  label         String?
+  status        NfcCardStatus  @default(ACTIVE)
+  purpose       NfcCardPurpose @default(LOYALTY_MEMBER)
+  customerId    String?
+  tapCount      Int            @default(0)
+  lastTappedAt  DateTime?
+  revokedAt     DateTime?
+  revokedReason String?
+  metadata      Json?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  customer Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  @@index([businessId, status])
+  @@index([businessId, customerId])
+  @@index([cardToken])
+  @@map("nfc_cards")
 }
 
 // ============================================================================
